@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+        content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>TeleCloud — Master Key Setup</title>
+    <link rel="icon" href="/static/favicon.ico" type="image/x-icon">
+    <link rel="shortcut icon" href="/static/favicon.ico" type="image/x-icon">
+
+    <link rel="stylesheet" href="/static/css/tailwind.css?v={{ .Version }}">
+    <link rel="stylesheet" href="/static/css/fontawesome.min.css?v={{ .Version }}">
+    <link rel="stylesheet" href="/static/css/style.min.css?v={{ .Version }}">
+
+    <script>
+        window.TELECLOUD_VERSION = '{{ .Version }}';
+        window.BOOTSTRAP_HAS_ENCRYPTED_DATA = {{ if .HasEncryptedData }}true{{ else }}false{{ end }};
+        window.BOOTSTRAP_KEY_PATH = '{{ .KeyPath }}';
+        window.BOOTSTRAP_TOKEN = new URLSearchParams(location.search).get('token') || '';
+        // Set initial theme to avoid flash
+        if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            document.documentElement.classList.add('dark');
+        }
+    </script>
+    <script src="/static/js/common.min.js?v={{ .Version }}"></script>
+    <script>TeleCloud.version = '{{ .Version }}';</script>
+
+    <script>
+        // bootstrapApp = cloudApp shell + our key-bootstrap state. Spread the
+        // base controller so we inherit lang/setLang/t/toastModal/theme auto
+        // without re-implementing them, then layer the generate/paste logic
+        // on top. cloudApp is defined in script.min.js below.
+        function bootstrapApp() {
+            const base = (typeof cloudApp === 'function') ? cloudApp(false, 'system', 0, 0, false) : {};
+            return Object.assign(base, {
+                bsTab: window.BOOTSTRAP_HAS_ENCRYPTED_DATA ? 'paste' : 'generate',
+                hasEncryptedData: !!window.BOOTSTRAP_HAS_ENCRYPTED_DATA,
+                keyPath: window.BOOTSTRAP_KEY_PATH,
+                pastedKey: '',
+                generatedKey: '',
+                confirmBackedUp: false,
+                loading: false,
+                saved: false,
+
+                bsToast(type, key, fallback) {
+                    const msg = (this.t && this.t(key)) || fallback || key;
+                    this.toastModal = { show: true, type: type, message: msg, persistent: false };
+                },
+                bsToastRaw(type, message) {
+                    this.toastModal = { show: true, type: type, message: message, persistent: false };
+                },
+                async bsFetch(path, options) {
+                    const headers = Object.assign({ 'X-Bootstrap-Token': window.BOOTSTRAP_TOKEN }, (options && options.headers) || {});
+                    const res = await fetch(path + '?token=' + encodeURIComponent(window.BOOTSTRAP_TOKEN), Object.assign({}, options, { headers }));
+                    let body = null;
+                    try { body = await res.json(); } catch (_) { body = null; }
+                    return { ok: res.ok, status: res.status, body: body || {} };
+                },
+                async bsGenerate() {
+                    if (this.loading) return;
+                    this.loading = true;
+                    const r = await this.bsFetch('/bootstrap/generate', { method: 'POST' }).catch((e) => ({ ok: false, status: 0, body: { error: String(e) } }));
+                    this.loading = false;
+                    if (!r.ok) {
+                        this.bsToastRaw('error', r.body.error || ('HTTP ' + r.status));
+                        return;
+                    }
+                    this.generatedKey = r.body.key || '';
+                },
+                async bsCopy() {
+                    try {
+                        await navigator.clipboard.writeText(this.generatedKey);
+                        this.bsToast('success', 'bootstrap_copy_ok', 'Copied.');
+                    } catch (_) {
+                        this.bsToast('error', 'bootstrap_copy_fail', 'Copy failed.');
+                    }
+                },
+                async bsSave(key) {
+                    if (this.loading || !key) return;
+                    if (!this.confirmBackedUp) {
+                        this.bsToast('error', 'bootstrap_confirm_required', 'Please confirm you have backed up the key.');
+                        return;
+                    }
+                    this.loading = true;
+                    const r = await this.bsFetch('/bootstrap/save', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ key: key.trim(), confirm_backed_up: true }),
+                    }).catch((e) => ({ ok: false, status: 0, body: { error: String(e) } }));
+                    this.loading = false;
+                    if (!r.ok) {
+                        this.bsToastRaw('error', r.body.error || ('HTTP ' + r.status));
+                        return;
+                    }
+                    this.saved = true;
+                    this.bsPollServer(0);
+                },
+                bsPollServer(attempt) {
+                    if (attempt > 60) return;
+                    fetch('/api/system/status', { cache: 'no-store' })
+                        .then((res) => {
+                            // 200/401/403/503 = main server is responding. Anything
+                            // else (or fetch reject) means it's still booting.
+                            if (res.ok || res.status === 401 || res.status === 403 || res.status === 503) {
+                                window.location.href = '/';
+                                return;
+                            }
+                            setTimeout(() => this.bsPollServer(attempt + 1), 2000);
+                        })
+                        .catch(() => setTimeout(() => this.bsPollServer(attempt + 1), 2000));
+                },
+            });
+        }
+    </script>
+
+    <script src="/static/js/script.min.js?v={{ .Version }}"></script>
+</head>
+
+<body
+    class="bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 h-full relative overflow-hidden flex flex-col transition-colors duration-500"
+    data-theme="system"
+    x-data="bootstrapApp()">
+    <div class="blob-1"></div>
+    <div class="blob-2"></div>
+
+    <!-- Toast Modal (reused from cloudApp) -->
+    <div x-show="toastModal.show" x-cloak
+        class="fixed inset-0 z-300 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4"
+        x-transition.opacity>
+        <div @click.outside="if(!toastModal.persistent) toastModal.show = false"
+            class="glass-menu w-full max-w-sm rounded-4xl p-6 shadow-2xl animate-modal-in border border-white/20 relative flex flex-col items-center text-center">
+
+            <div class="w-16 h-16 rounded-full flex items-center justify-center mb-4 shadow-inner"
+                :class="toastModal.type === 'error' ? 'bg-red-100 text-red-500 dark:bg-red-500/20' : 'bg-emerald-100 text-emerald-500 dark:bg-emerald-500/20'">
+                <i class="fa-solid text-3xl" :class="toastModal.type === 'error' ? 'fa-xmark' : 'fa-check'"></i>
+            </div>
+
+            <h3 class="text-xl font-bold text-slate-900 dark:text-white mb-2"
+                x-text="toastModal.type === 'error' ? t('failure') : t('success')"></h3>
+            <p class="text-slate-600 dark:text-slate-300 text-sm mb-2" x-text="toastModal.message"></p>
+
+            <button x-show="!toastModal.persistent" @click="toastModal.show = false"
+                class="mt-4 w-full py-3 rounded-xl text-white font-medium shadow-lg transition-transform active:scale-95"
+                :class="toastModal.type === 'error' ? 'bg-red-600 hover:bg-red-500 shadow-red-500/25' : 'bg-blue-600 hover:bg-blue-500 shadow-blue-500/25'"
+                x-text="t('close')">
+            </button>
+        </div>
+    </div>
+
+    <div class="w-full h-dvh flex flex-col items-center justify-center p-4 z-10">
+        <div class="glass-panel p-8 md:p-10 rounded-4xl w-full max-w-lg relative">
+            <!-- Language Dropdown -->
+            <div class="absolute top-4 right-4 z-110" x-data="{ open: false }">
+                <button @click="open = !open" @click.outside="open = false"
+                    class="h-9 px-3 flex items-center gap-2 text-slate-500 hover:text-blue-500 bg-white/50 dark:bg-slate-800/50 rounded-xl border border-transparent hover:border-blue-100 dark:hover:border-blue-900 transition-colors">
+                    <i class="fa-solid fa-earth-americas text-base"></i>
+                    <span class="text-xs font-bold uppercase" x-text="lang"></span>
+                </button>
+                <div x-show="open" x-cloak
+                    class="absolute top-12 right-0 w-36 glass-menu rounded-xl shadow-xl border border-white/20 p-1.5 z-[1000]"
+                    x-transition:enter="transition ease-out duration-100"
+                    x-transition:enter-start="transform opacity-0 scale-95"
+                    x-transition:enter-end="transform opacity-100 scale-100">
+                    <template x-for="l in TeleCloud.availableLangs" :key="l.code">
+                        <button @click="setLang(l.code); open = false"
+                            class="w-full text-left px-3 py-2.5 rounded-lg text-xs font-medium transition-colors flex items-center justify-between"
+                            :class="lang === l.code ? 'bg-blue-600 text-white shadow-md' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'">
+                            <span x-text="l.name"></span>
+                            <span x-text="l.flag" class="text-lg"></span>
+                        </button>
+                    </template>
+                </div>
+            </div>
+
+            <!-- Header -->
+            <div class="text-center mb-6">
+                <div
+                    class="w-20 h-20 bg-linear-to-br from-blue-500 to-purple-600 rounded-3xl mx-auto flex items-center justify-center shadow-xl shadow-blue-500/30 mb-5 transition-transform hover:scale-105 duration-300">
+                    <i class="fa-solid fa-shield-halved text-4xl text-white"></i>
+                </div>
+                <h2 class="text-2xl md:text-3xl font-bold tracking-tight text-slate-900 dark:text-white"
+                    x-text="t('bootstrap_title')">Configure encryption master key</h2>
+                <p class="text-sm text-slate-500 mt-2" x-text="t('bootstrap_subtitle')">One-time setup so TeleCloud can
+                    encrypt secrets at rest</p>
+            </div>
+
+            <!-- Setup card (hidden after save) -->
+            <div x-show="!saved" x-cloak>
+                <!-- Warning panel -->
+                <div x-show="hasEncryptedData"
+                    class="mb-5 p-4 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-amber-900 dark:text-amber-200 text-sm flex gap-3">
+                    <i class="fa-solid fa-triangle-exclamation mt-0.5"></i>
+                    <span x-text="t('bootstrap_already_encrypted_warning')"></span>
+                </div>
+                <div x-show="!hasEncryptedData"
+                    class="mb-5 p-4 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-amber-900 dark:text-amber-200 text-sm flex gap-3">
+                    <i class="fa-solid fa-triangle-exclamation mt-0.5"></i>
+                    <span x-text="t('bootstrap_backup_warning')"></span>
+                </div>
+
+                <!-- Tabs (segmented pill container, matches the dashboard top-nav style) -->
+                <div class="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/40 rounded-xl mb-6">
+                    <button @click="bsTab = 'generate'" :disabled="hasEncryptedData || loading"
+                        class="flex-1 px-4 py-1.5 rounded-lg text-sm font-semibold transition-all flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed"
+                        :class="bsTab === 'generate' ? 'bg-white dark:bg-slate-700 text-blue-600 shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'">
+                        <i class="fa-solid fa-wand-magic-sparkles mr-1.5"></i><span x-text="t('bootstrap_tab_generate')"></span>
+                    </button>
+                    <button @click="bsTab = 'paste'" :disabled="loading"
+                        class="flex-1 px-4 py-1.5 rounded-lg text-sm font-semibold transition-all flex items-center justify-center disabled:opacity-50"
+                        :class="bsTab === 'paste' ? 'bg-white dark:bg-slate-700 text-blue-600 shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'">
+                        <i class="fa-solid fa-paste mr-1.5"></i><span x-text="t('bootstrap_tab_paste')"></span>
+                    </button>
+                </div>
+
+                <!-- Generate panel -->
+                <div x-show="bsTab === 'generate'" x-cloak x-transition.opacity>
+                    <p class="text-sm text-slate-500 dark:text-slate-400 mb-4" x-text="t('bootstrap_generate_intro')"></p>
+
+                    <div x-show="!generatedKey" class="mb-4">
+                        <button type="button" @click="bsGenerate()" :disabled="loading || hasEncryptedData"
+                            class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold shadow-lg shadow-blue-500/25 transition-transform active:scale-95 flex justify-center items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100">
+                            <i class="fa-solid fa-spinner fa-spin" x-show="loading"></i>
+                            <i class="fa-solid fa-key" x-show="!loading"></i>
+                            <span x-text="t('bootstrap_btn_generate')"></span>
+                        </button>
+                    </div>
+
+                    <div x-show="generatedKey" x-cloak x-transition.opacity>
+                        <label class="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2"
+                            x-text="t('bootstrap_your_key')"></label>
+                        <div
+                            class="font-mono text-xs md:text-sm break-all p-3 rounded-xl bg-slate-900 text-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 mb-3"
+                            x-text="generatedKey"></div>
+                        <button type="button" @click="bsCopy()"
+                            class="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-white text-sm font-bold transition-transform active:scale-95 flex justify-center items-center gap-2 mb-4">
+                            <i class="fa-solid fa-copy"></i>
+                            <span x-text="t('bootstrap_btn_copy')"></span>
+                        </button>
+
+                        <label class="flex items-start gap-3 mb-4 text-sm text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                            <input type="checkbox" x-model="confirmBackedUp" class="mt-1 accent-blue-600">
+                            <span x-text="t('bootstrap_confirm_backed_up')"></span>
+                        </label>
+
+                        <button type="button" @click="bsSave(generatedKey)"
+                            :disabled="loading || !confirmBackedUp"
+                            class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold shadow-lg shadow-blue-500/25 transition-transform active:scale-95 flex justify-center items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100">
+                            <i class="fa-solid fa-spinner fa-spin" x-show="loading"></i>
+                            <i class="fa-solid fa-check" x-show="!loading"></i>
+                            <span x-text="t('bootstrap_btn_save')"></span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Paste panel -->
+                <div x-show="bsTab === 'paste'" x-cloak x-transition.opacity>
+                    <p class="text-sm text-slate-500 dark:text-slate-400 mb-4" x-text="t('bootstrap_paste_intro')"></p>
+
+                    <label class="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2"
+                        x-text="t('bootstrap_field_paste_label')"></label>
+                    <textarea x-model="pastedKey" rows="3" autocomplete="off" spellcheck="false"
+                        class="w-full p-3 rounded-xl bg-white/50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700/50 focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-900 dark:text-white font-mono text-xs md:text-sm backdrop-blur-sm transition-all mb-4"
+                        :placeholder="t('bootstrap_paste_placeholder')"></textarea>
+
+                    <label class="flex items-start gap-3 mb-4 text-sm text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                        <input type="checkbox" x-model="confirmBackedUp" class="mt-1 accent-blue-600">
+                        <span x-text="t('bootstrap_confirm_backed_up')"></span>
+                    </label>
+
+                    <button type="button" @click="bsSave(pastedKey)"
+                        :disabled="loading || !confirmBackedUp || !pastedKey.trim()"
+                        class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold shadow-lg shadow-blue-500/25 transition-transform active:scale-95 flex justify-center items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100">
+                        <i class="fa-solid fa-spinner fa-spin" x-show="loading"></i>
+                        <i class="fa-solid fa-check" x-show="!loading"></i>
+                        <span x-text="t('bootstrap_btn_save')"></span>
+                    </button>
+                </div>
+
+                <!-- Footer: where the key gets saved -->
+                <p class="mt-6 text-xs text-slate-500 dark:text-slate-400">
+                    <span x-text="t('bootstrap_key_path_label')"></span>
+                    <code class="ml-1 px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 break-all"
+                        x-text="keyPath"></code>
+                </p>
+            </div>
+
+            <!-- Success / waiting panel -->
+            <div x-show="saved" x-cloak x-transition.opacity class="text-center py-4">
+                <div class="w-16 h-16 mx-auto rounded-full flex items-center justify-center bg-emerald-100 text-emerald-500 dark:bg-emerald-500/20 mb-4 shadow-inner">
+                    <i class="fa-solid fa-check text-3xl"></i>
+                </div>
+                <h3 class="text-xl font-bold text-slate-900 dark:text-white mb-2" x-text="t('bootstrap_save_success')"></h3>
+                <p class="text-sm text-slate-500 dark:text-slate-400 mb-6" x-text="t('bootstrap_waiting_server')"></p>
+                <div class="loader-bar mx-auto"></div>
+            </div>
+        </div>
+    </div>
+</body>
+
+</html>

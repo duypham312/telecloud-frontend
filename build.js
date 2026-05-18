@@ -5,6 +5,32 @@ const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
+// copyVendorAssets pulls Font Awesome's stylesheet + webfonts out of
+// node_modules into /static/ so HTML templates can load them via a plain
+// <link>. esbuild's CSS bundler does not actually inline @import statements
+// that resolve to node_modules — it just rewrites the path, leaving the
+// browser to fetch from a directory that doesn't exist. Linking the vendor
+// CSS directly is the cheapest reliable workaround and matches the pre-8d7f07d
+// project layout where `fontawesome.min.css` was served from /static/css/.
+function copyVendorAssets() {
+  const faRoot = path.join('node_modules', '@fortawesome', 'fontawesome-free');
+  const faCssSrc = path.join(faRoot, 'css', 'all.min.css');
+  const faCssDst = path.join('static', 'css', 'fontawesome.min.css');
+  if (fs.existsSync(faCssSrc)) {
+    fs.copyFileSync(faCssSrc, faCssDst);
+  }
+
+  const webfontsSrc = path.join(faRoot, 'webfonts');
+  const webfontsDst = path.join('static', 'webfonts');
+  if (fs.existsSync(webfontsSrc)) {
+    if (!fs.existsSync(webfontsDst)) fs.mkdirSync(webfontsDst, { recursive: true });
+    for (const f of fs.readdirSync(webfontsSrc)) {
+      if (f === 'README.txt') continue;
+      fs.copyFileSync(path.join(webfontsSrc, f), path.join(webfontsDst, f));
+    }
+  }
+}
+
 function syncAndMinifyLocales() {
   const localesDir = './static/locales';
   const sourceFile = 'en.json';
@@ -133,12 +159,17 @@ async function main() {
   const tasks = [
     wrap('tailwind', buildTailwind),
     wrap('locales', () => Promise.resolve(syncAndMinifyLocales())),
+    wrap('vendor-assets', () => Promise.resolve(copyVendorAssets())),
     ...allBuilds.map(({ in: entryPoint, out: outfile, bundle }) =>
       wrap(outfile, () => esbuild.build({
         entryPoints: [entryPoint],
         outfile,
         minify: true,
         bundle: !!bundle,
+        // `/static/*` are absolute paths the Go server resolves at runtime;
+        // tell esbuild to leave them alone instead of trying to inline them
+        // (which fails for nunito.css's url(/static/fonts/...) refs and
+        // silently aborts the whole CSS bundle).
         external: bundle ? ['/static/*'] : [],
         loader: {
           '.woff': 'file',
@@ -148,7 +179,7 @@ async function main() {
           '.svg': 'file',
         },
         assetNames: '../webfonts/[name]',
-        logLevel: 'silent',
+        logLevel: 'info',
       }))
     ),
   ];
